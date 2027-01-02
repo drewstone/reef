@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools >= 84.0.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "reef-tangle"
+version = "0.1.0"
+description = "Tangle sandbox provider for Reef"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.12"
+dependencies = [
+    "reef-infra",
+    "tangle-sandbox==0.2.1",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "ruff"]
+
+[tool.setuptools.packages.find]
+include = ["reef_tangle", "reef_tangle.*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

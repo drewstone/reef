@@ -1,0 +1,8 @@
+# Select the Tangle provider by class reference. Install reef-tangle first.
+sandbox:
+  harness-runs:
+    provider: reef_tangle.executor:TangleExecutor
+    tangle_environment: registry.example/reef-harness:1
+    tangle_runtime: firecracker
+    tangle_privilege: root
+    tangle_api_key_env: TANGLE_API_KEY
