@@ -159,6 +159,7 @@ class Client:
 
 def install_sdk(monkeypatch: pytest.MonkeyPatch, client: Client) -> None:
     sdk = types.ModuleType("tangle_sandbox")
+    sdk.__version__ = "0.2.1"
     sdk.Sandbox = lambda **options: client
     sdk.SandboxStatus = types.SimpleNamespace(RUNNING="running")
     sdk.WaitForOptions = lambda **options: options
@@ -201,6 +202,14 @@ def test_a_program_needs_an_explicit_environment() -> None:
 def test_preflight_names_a_missing_sdk(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, "tangle_sandbox", None)
     with pytest.raises(SandboxUnavailableError, match="tangle-sandbox"):
+        TangleExecutor(api_key="sk-tan-test").preflight()
+
+
+def test_preflight_refuses_an_sdk_other_than_0_2_1(monkeypatch: pytest.MonkeyPatch) -> None:
+    sdk = types.ModuleType("tangle_sandbox")
+    sdk.__version__ = "0.2.0"
+    monkeypatch.setitem(sys.modules, "tangle_sandbox", sdk)
+    with pytest.raises(SandboxUnavailableError, match=r"tangle-sandbox 0\.2\.1"):
         TangleExecutor(api_key="sk-tan-test").preflight()
 
 
@@ -251,11 +260,14 @@ def test_session_file_command_preview_and_network(monkeypatch: pytest.MonkeyPatc
     install_sdk(monkeypatch, client)
     session = TangleSession(box, client)
     session.write_file("/root/note.bin", b"\x00\x01")
+    assert "/home/agent/reef-fs/root/note.bin" in box.fs.files
     assert session.read_file("/root/note.bin") == b"\x00\x01"
     assert b"".join(session.read_stream("/root/note.bin")) == b"\x00\x01"
     box.answers.append(Process(stdout="ok\n"))
-    session.run("true")
-    session.start("sleep 10")
+    session.run("chmod 600 /root/reef-relay-21080.secret")
+    session.start("python3 /root/reef-relay.py")
+    assert box.commands[0][0] == "chmod 600 /home/agent/reef-fs/root/reef-relay-21080.secret"
+    assert box.commands[1][0] == "python3 /home/agent/reef-fs/root/reef-relay.py"
     assert session.public_url(21080) == "https://sandbox-test-21080.tangle.sh"
     assert session.public_url(21080) == "https://sandbox-test-21080.tangle.sh"
     session.limit_network(["github.com"])
@@ -299,6 +311,8 @@ def test_launch_runs_the_jail_and_copies_the_root(tmp_path: Path, monkeypatch: p
     assert pushed == [root] and pulled == [root]
     command, options = box.commands[0]
     assert "bwrap" in command
+    assert "/home/agent/reef-fs/home/user/reef/" in command
+    assert options["cwd"].startswith("/home/agent/")
     assert options["cwd"].endswith("/workspace")
 
 

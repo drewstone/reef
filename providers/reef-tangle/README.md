@@ -21,7 +21,7 @@ hold Docker and Harbor.
 ## Install
 
 ```bash
-pip install reef-infra tangle-sandbox
+pip install reef-infra 'tangle-sandbox==0.2.1'
 pip install -e ./providers/reef-tangle
 export TANGLE_API_KEY=sk-tan-...
 ```
@@ -43,9 +43,15 @@ an npm package.
 | `tangle_max_spend_usd` | Optional spend cap. |
 | `forward_ports`, `env_from` | Shared Reef remote-sandbox options. |
 
+This package targets `tangle-sandbox` 0.2.1.
+
 Create uses `POST /v1/sandboxes` through `Sandbox.fetch`, because
 `tangle-sandbox` 0.2.1 `CreateSandboxOptions` has no `privilege` field. The
 REST create route documents `privilege`.
+
+`box.exec` waits at most 600 seconds. Commands use `box.process.spawn`.
+Filesystem calls stay under `/home/agent`. Reef paths such as `/root`,
+`/tmp` and `/home/user/reef` are mirrored under `/home/agent/reef-fs`.
 
 Commands, files, preview links and egress use the Python SDK:
 `process.spawn`, `fs.upload_data`, `fs.download`, `preview_links.create`,
@@ -55,6 +61,7 @@ Commands, files, preview links and egress use the Python SDK:
 
 - TODO: Python `CreateSandboxOptions` has no `privilege`. Create goes through REST.
 - TODO: The SDK has no per-command user. `as_root` is ignored; privilege is set at create.
+- TODO: 0.2.1 filesystem calls stay under `/home/agent`. The provider mirrors Reef paths there.
 - TODO: `fs.download` returns the whole file. `read_stream` yields that buffer in chunks.
 - TODO: Python `EgressPolicy.allow_domains` is documented as domain patterns. Reef may pass IP addresses or CIDR ranges.
 - TODO: `list()` has no metadata filter. Reap lists running sandboxes and filters locally. `POST /v1/sandboxes/delete-matching` matches metadata prefixes and is not used, because leftover detection also checks `reef_process`.

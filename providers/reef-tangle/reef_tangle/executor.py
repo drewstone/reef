@@ -2,9 +2,11 @@
 
 Tangle sandboxes are containers or Firecracker microVMs. This module implements
 ``RemoteExecutor`` and ``RemoteSession`` from ``reef.plugins.sandbox``. The
-Python SDK is ``tangle-sandbox`` (``from tangle_sandbox import Sandbox``).
+Python SDK is ``tangle-sandbox`` 0.2.1 (``from tangle_sandbox import Sandbox``).
 Create fields that the SDK omits, such as ``privilege``, go through
-``Sandbox.fetch`` to ``POST /v1/sandboxes``.
+``Sandbox.fetch`` to ``POST /v1/sandboxes``. ``box.exec`` waits at most 600 s,
+so every command uses ``box.process.spawn``. Filesystem calls stay under
+``/home/agent``: Reef paths outside that directory are mirrored there.
 
 This module loads without the SDK. Opening a sandbox requires it.
 """
@@ -50,6 +52,14 @@ CLIENT_TIMEOUT_MS = 150_000
 STREAM_CHUNK = 64 * 1024
 PRIVILEGES = frozenset({"user", "rootless", "root"})
 RUNTIMES = frozenset({"docker", "firecracker"})
+#: The SDK version this provider targets.
+SDK_VERSION = "0.2.1"
+#: 0.2.1 filesystem calls stay under this directory.
+FS_ROOT = "/home/agent"
+#: Reef paths outside ``FS_ROOT`` are stored under this mirror.
+FS_MIRROR = "/home/agent/reef-fs"
+#: Absolute prefixes Reef writes that 0.2.1 cannot reach through ``fs``.
+MIRRORED_PREFIXES = ("/home/user/reef", "/root", "/tmp")
 #: Same ceiling as ``reef.execution.sandbox.remote.MAX_OUTPUT_BYTES``.
 MAX_OUTPUT_BYTES = 1024 * 1024
 PROVIDER_CALL_THREADS = 8
@@ -103,14 +113,36 @@ def probe_command(binary: str) -> str:
 
 
 def import_sdk() -> Any:
-    """Import ``tangle_sandbox``, or raise ``SandboxUnavailableError``."""
+    """Import ``tangle_sandbox`` 0.2.1, or raise ``SandboxUnavailableError``."""
     try:
         import tangle_sandbox
     except ImportError as exc:
         raise SandboxUnavailableError(
-            "a Tangle sandbox needs the tangle-sandbox package: pip install tangle-sandbox"
+            "a Tangle sandbox needs the tangle-sandbox package: pip install 'tangle-sandbox==0.2.1'"
         ) from exc
+    version = getattr(tangle_sandbox, "__version__", "")
+    if version != SDK_VERSION:
+        raise SandboxUnavailableError(
+            f"a Tangle sandbox needs tangle-sandbox {SDK_VERSION}, not {version or 'an unknown version'}"
+        )
     return tangle_sandbox
+
+
+def sandbox_path(path: str) -> str:
+    """Map a Reef sandbox path into the 0.2.1 filesystem root ``/home/agent``."""
+    if path == FS_ROOT or path.startswith(FS_ROOT + "/"):
+        return path
+    if path.startswith("/"):
+        return FS_MIRROR + path
+    return path
+
+
+def rewrite_command(command: str) -> str:
+    """Rewrite Reef absolute paths in a shell command to the 0.2.1 filesystem mirror."""
+    rewritten = command
+    for prefix in MIRRORED_PREFIXES:
+        rewritten = rewritten.replace(prefix, FS_MIRROR + prefix)
+    return rewritten
 
 
 def client_from(api_key: str, base_url: str) -> Any:
@@ -401,10 +433,12 @@ class TangleSession(RemoteSession):
 
     def write_file(self, path: str, data: bytes, *, as_root: bool = False) -> None:
         # TODO: the Python SDK has no per-call user. Privilege is set at create.
-        self.box.fs.upload_data(path, data)
+        # 0.2.1 fs calls stay under /home/agent, so Reef paths are mirrored there.
+        self.box.fs.upload_data(sandbox_path(path), data)
 
     def read_file(self, path: str) -> bytes:
-        data = self.box.fs.download(path)
+        mapped = sandbox_path(path)
+        data = self.box.fs.download(mapped)
         if not isinstance(data, (bytes, bytearray)):
             raise ProgramLaunchError(f"Tangle download of {path} did not return bytes")
         return bytes(data)
@@ -416,7 +450,8 @@ class TangleSession(RemoteSession):
             yield data[offset : offset + STREAM_CHUNK]
 
     def run(self, command: str, *, as_root: bool = False) -> None:
-        process = self.box.process.spawn(command)
+        # spawn, not exec: 0.2.1 exec waits at most 600 s.
+        process = self.box.process.spawn(rewrite_command(command))
         exit_code = wait_process(process, EXEC_TIMEOUT_MS_MAX / 1000)
         if exit_code != 0:
             stdout, stderr = collect_logs(process)
@@ -425,7 +460,7 @@ class TangleSession(RemoteSession):
             )
 
     def start(self, command: str, *, as_root: bool = False) -> None:
-        self.background.append(self.box.process.spawn(command))
+        self.background.append(self.box.process.spawn(rewrite_command(command)))
 
     def public_url(self, port: int) -> str:
         cached = self.preview_urls.get(port)
@@ -459,7 +494,7 @@ class TangleSession(RemoteSession):
             raise ProgramLaunchError(f"could not limit the network of the Tangle sandbox: {exc}") from exc
 
     def execute(self, command: str, *, env: Mapping[str, str], timeout: float) -> ProcessOutcome:
-        process = self.box.process.spawn(command, env=dict(env) or None)
+        process = self.box.process.spawn(rewrite_command(command), env=dict(env) or None)
         try:
             exit_code = wait_process(process, timeout)
         except ProgramTimeoutError:
@@ -487,7 +522,7 @@ class TangleSession(RemoteSession):
         process = None
         try:
             self.push(root)
-            process = self.box.process.spawn(command, cwd=cwd, env=envs)
+            process = self.box.process.spawn(rewrite_command(command), cwd=sandbox_path(cwd), env=envs)
             exit_code = wait_process(process, timeout)
             stdout, stderr = collect_logs(process)
             finished = True
